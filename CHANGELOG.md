@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0 beta 3
+
+- Fixed same-origin browser forms that could be rejected with “Invalid origin”, including the language switch. The exact-origin and CSRF checks are unchanged.
+
+Nederlands: de taalwissel wordt niet meer afgewezen als ongeldige herkomst bij een formulier op dezelfde website. Beveiligingscontroles blijven actief.
+
 ## 0.1 beta (0.1.0b1)
 
 - Management remains loopback-only by default; optional Tailscale Serve access requires exact HTTPS ingress, trusted devices and the existing username/password. Added hot password reset and username changes via CLI.

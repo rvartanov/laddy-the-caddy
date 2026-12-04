@@ -129,6 +129,36 @@ class ServeAuthTests(unittest.TestCase):
         self.assertEqual(self.call(headers+[("Origin",ORIGIN)],"POST",self.body()),200)
         self.assertEqual(len(self.calls),1)
 
+    def test_language_form_referrer_policy_and_origin_over_private_proxy(self):
+        def send(method,path,origins=(),body=None):
+            conn=HTTPConnection("127.0.0.1",self.server.server_port,timeout=3)
+            try:
+                conn.putrequest(method,path,skip_host=True)
+                for k,v in self.forwarded()+[("Origin",v) for v in origins]:
+                    conn.putheader(k,v)
+                if body is not None:
+                    conn.putheader("Content-Type","application/x-www-form-urlencoded")
+                    conn.putheader("Content-Length",str(len(body)))
+                conn.endheaders(body)
+                response=conn.getresponse()
+                response.read()
+                return response.status,dict(response.getheaders())
+            finally:conn.close()
+        status,h=send("GET","/?page=settings")
+        self.assertEqual(status,200)
+        self.assertEqual(h["Referrer-Policy"],"same-origin")
+        body=urlencode({"csrf":"csrf-fixture","lang":"en"}).encode()
+        for bad in ((),("null",),("https://other.example.test",),(ORIGIN,ORIGIN)):
+            with self.subTest(origins=bad):
+                self.assertEqual(send("POST","/language",bad,body)[0],403)
+        status,h=send("POST","/language",(ORIGIN,),body)
+        self.assertEqual(status,303)
+        self.assertEqual(h["Location"],"/?page=settings")
+        self.assertIn("laddy_lang=en",h["Set-Cookie"])
+        self.assertIn("SameSite=Strict; Secure",h["Set-Cookie"])
+        self.assertEqual(self.control.state,{"revision":0,"routes":[],"domains":[]})
+        self.assertEqual(self.calls,[])
+
     def test_revocation_disallows_device_without_restart(self):
         self.devices.write_text(DEVICE6+"\n")
         self.assertEqual(self.call(self.forwarded()),403)
