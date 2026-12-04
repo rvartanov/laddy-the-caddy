@@ -360,7 +360,10 @@ def respond_class(control, port, serve_trust=None):
             self.send_header("Content-Length",str(len(raw)))
             self.send_header("Cache-Control","no-store")
             self.send_header("X-Content-Type-Options","nosniff")
-            self.send_header("Referrer-Policy","no-referrer")
+            # A no-referrer document can cause a normal form navigation to
+            # send Origin: null. Keep strict POST Origin checks, but allow
+            # browsers to identify this origin, without cross-origin referrers.
+            self.send_header("Referrer-Policy","same-origin")
             self.send_header("Content-Security-Policy","default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'")
             for k,v in (headers or {}).items():self.send_header(k,v)
             if auth: self.send_header("WWW-Authenticate",'Basic realm="Laddy beheer", charset="UTF-8"')
