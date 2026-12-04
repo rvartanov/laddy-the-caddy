@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "laddy-the-caddy"
-version = "0.1.0"
+version = "0.1.0b1"
 description = "Local management UI for Caddy, Tailscale and HTTPS"
 requires-python = ">=3.10"
 readme = "README.md"

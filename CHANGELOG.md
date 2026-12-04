@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0
+## 0.1 beta (0.1.0b1)
 
 - Management remains loopback-only by default; optional Tailscale Serve access requires exact HTTPS ingress, trusted devices and the existing username/password. Added hot password reset and username changes via CLI.
 

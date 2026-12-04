@@ -1,5 +1,6 @@
 """Laddy's Dutch, server-rendered console. No scripts or external resources."""
 from html import escape
+from . import DISPLAY_VERSION
 
 CSS = """
 :root{color-scheme:light dark;--page:#f4f6f5;--surface:#fff;--ink:#172b35;--muted:#48606a;--line:#748b96;--ring:#d5e0dc;--subtle:#e9f0ee;--action:#006b5b;--on:#fff;--focus:#175bc4;--warn:#815400;--wash:#fff4d9;--bad:#a32632;--danger:#fff0f1;--r:12px}
@@ -336,6 +337,6 @@ def render(state, discovery, csrf, notice="", preview=None, page="overview"):
 <html lang="nl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" type="image/png" href="/icon.png"><title>{esc("Wijziging controleren" if preview is not None else PAGES[page])} · Laddy</title><style>{CSS}</style></head>
 <body><a class="skip" href="#main">Naar inhoud</a><header><div class="shell head">
-<a class="brand" href="/?page=overview"><img src="/icon.png" alt="" width="34" height="34" class="mark">Laddy</a>
+<a class="brand" href="/?page=overview"><img src="/icon.png" alt="" width="34" height="34" class="mark">Laddy <small>{DISPLAY_VERSION}</small></a>
 <nav aria-label="Hoofdnavigatie">{nav}</nav></div></header>
 <main id="main" class="shell" tabindex="-1">{message}{content}</main></body></html>'''

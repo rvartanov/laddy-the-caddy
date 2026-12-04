@@ -19,7 +19,7 @@ import threading
 import time
 from urllib.parse import parse_qs, urlsplit
 
-from . import discovery, edge, model, runtime, ui
+from . import DISPLAY_VERSION, discovery, edge, model, runtime, ui
 
 
 _SERVE_HOSTNAME = re.compile(
@@ -439,6 +439,7 @@ def main(argv=None):
         return _credential_cli(argv[0],argv[1:])
     parser=argparse.ArgumentParser(description="Laddy the Caddy, Linux routebeheer",
                                    epilog="Aanmeldgegevens: laddy reset-password [--data MAP] of laddy set-username NAAM [--data MAP].")
+    parser.add_argument("--version",action="version",version=f"Laddy {DISPLAY_VERSION}")
     parser.add_argument("--data",type=Path,default=Path.home()/".local/state/laddy")
     parser.add_argument("--port",type=int,default=8877,help="Local administrative UI port")
     parser.add_argument("--proxy-port",type=int,default=8780,help="Local Caddy HTTP port; plus one for local HTTPS")

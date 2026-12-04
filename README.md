@@ -1,5 +1,7 @@
 # Laddy the Caddy
 
+**Current release: Laddy 0.1 beta.** Validate in a test setup before routing production traffic.
+
 **A [MegaVibe](https://megavibe.nl/) project.** A Linux control panel for Caddy routes you actually own.
 
 <img src="laddy/static/laddy-mascot.png" width="180" alt="Laddy, a green pixel mascot holding a wrench and an Ethernet cable">
