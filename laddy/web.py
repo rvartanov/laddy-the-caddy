@@ -1,8 +1,10 @@
 """Loopback management of Laddy's own HTTP/TLS routes, never system Caddy."""
 import argparse
 import base64
+from contextlib import contextmanager
 import fcntl
 import hmac
+import ipaddress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -10,6 +12,7 @@ from pathlib import Path
 import re
 import secrets
 import signal
+import stat
 import sys
 import subprocess
 import threading
@@ -17,6 +20,190 @@ import time
 from urllib.parse import parse_qs, urlsplit
 
 from . import discovery, edge, model, runtime, ui
+
+
+_SERVE_HOSTNAME = re.compile(
+    r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+"
+)
+_SERVE_PORT = re.compile(r"[1-9][0-9]{0,4}")
+_TAILNET_IPS = tuple(ipaddress.ip_network(cidr) for cidr in ("100.64.0.0/10", "fd7a:115c:a1e0::/48"))
+_DEVICE_FILE_MAX = 8_192
+_FORWARDED_HEADERS = ("X-Forwarded-For", "X-Forwarded-Proto", "X-Forwarded-Host", "X-Forwarded-Port", "Forwarded")
+_FUNNEL_HEADER = "Tailscale-Funnel-Request"
+
+
+def _device_address(text):
+    if "%" in text or not text.isascii():
+        raise ValueError("Ongeldig Tailscale-apparaatadres.")
+    address = ipaddress.ip_address(text)
+    if not any(address in network for network in _TAILNET_IPS):
+        raise ValueError("Gebruik een Tailscale-adres uit de gedeelde IP-ruimte.")
+    return address
+
+
+class ServeTrust:
+    """Optional trust in a local Tailscale Serve proxy (never Funnel)."""
+
+    def __init__(self, host, device_file):
+        name, sep, port = host.partition(":")
+        if (len(name) > 253 or not _SERVE_HOSTNAME.fullmatch(name)
+                or name.rsplit(".", 1)[-1].isdigit()
+                or sep and (not _SERVE_PORT.fullmatch(port) or not 1 <= int(port) <= 65535)):
+            raise ValueError("Gebruik een kleine-letter DNS-hostnaam met eventueel :poort, zonder schema of pad.")
+        self.host = host
+        self.origin = "https://" + (name if port == "443" else host)
+        self.device_file = Path(device_file)
+        self.addresses()  # Fail on a misconfigured explicit opt-in before opening the server.
+
+    def addresses(self):
+        # Read through a single descriptor: no symlinks, owner/mode check on what
+        # we actually open, bounded size, and nonblocking if replaced by a FIFO.
+        fd = os.open(self.device_file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as f:
+            st = os.fstat(f.fileno())
+            if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid()
+                    or stat.S_IMODE(st.st_mode) != 0o600 or st.st_size > _DEVICE_FILE_MAX):
+                raise ValueError("Het apparaatbestand moet een privé-eigenaarbestand met modus 0600 zijn.")
+            raw = f.read(_DEVICE_FILE_MAX + 1)
+        if len(raw) > _DEVICE_FILE_MAX:
+            raise ValueError("Het apparaatbestand is te groot.")
+        addresses = set()
+        for line in raw.decode("ascii").splitlines():
+            text = line.partition("#")[0].strip()
+            if text:
+                addresses.add(_device_address(text))
+        return addresses
+
+    def request_origin(self, headers):
+        if (headers.get_all("Host") != [self.host] or headers.get_all("X-Forwarded-Proto") != ["https"]
+                or headers.get_all("X-Forwarded-Host") not in (None, [self.host])
+                or headers.get_all("Forwarded") is not None
+                or headers.get_all("X-Forwarded-Port") is not None):
+            return None
+        values = headers.get_all("X-Forwarded-For") or []
+        if len(values) != 1:
+            return None
+        try:
+            if _device_address(values[0]) in self.addresses():
+                return self.origin
+        except (ValueError, OSError):
+            pass  # Don't disclose device allowlisting or state.
+        return None
+
+
+_PASSWORD_NAME = "web-password"
+_USERNAME_NAME = "web-username"
+_PASSWORD_VALUE = re.compile(rb"[A-Za-z0-9_-]{20,128}")
+_USERNAME_VALUE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,47}")
+
+
+def _new_password():
+    return (secrets.token_urlsafe(27) + "\n").encode("ascii")
+
+
+def _credential_file(path, *, dir_fd=None):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+    with os.fdopen(fd,"rb") as f:
+        st = os.fstat(f.fileno())
+        if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid()
+                or stat.S_IMODE(st.st_mode) != 0o600 or st.st_size > 512):
+            raise ValueError("Het aanmeldbestand moet een privé-eigenaarbestand met modus 0600 zijn.")
+        value = f.read(513)
+    if len(value) > 512:
+        raise ValueError("Het aanmeldbestand is te groot.")
+    return value
+
+
+def _username_name(value):
+    if not isinstance(value, str) or not _USERNAME_VALUE.fullmatch(value):
+        raise ValueError("Gebruik 1–48 letters, cijfers, punt, streepje of underscore; begin met een letter of cijfer.")
+    return value
+
+
+def _read_username(path):
+    try:
+        value = _credential_file(path)
+    except FileNotFoundError:
+        return "laddy"  # Backward compatibility: no file was created on prior installs.
+    return _username_name(value.decode("ascii").removesuffix("\n"))
+
+
+def _auth_for_password(path):
+    value = _credential_file(path).strip()
+    if not _PASSWORD_VALUE.fullmatch(value):
+        raise ValueError("Ongeldig wachtwoordbestand.")
+    username = _read_username(path.with_name(_USERNAME_NAME)).encode("ascii")
+    return b"Basic " + base64.b64encode(username + b":" + value)
+
+
+@contextmanager
+def _credential_directory(directory):
+    fd = os.open(directory,os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        st = os.fstat(fd)
+        if st.st_uid != os.geteuid() or stat.S_IMODE(st.st_mode) != 0o700:
+            raise ValueError("De bestaande gegevensmap moet van deze gebruiker zijn en modus 0700 hebben.")
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _replace_credential(dir_fd,name,data):
+    temp = ".laddy-credential-" + secrets.token_hex(16)
+    fd = os.open(temp,os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,0o600,dir_fd=dir_fd)
+    try:
+        with os.fdopen(fd,"wb") as file:
+            os.fchmod(file.fileno(),0o600)
+            file.write(data)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temp,name,src_dir_fd=dir_fd,dst_dir_fd=dir_fd)
+        temp = None
+        os.fsync(dir_fd)
+    finally:
+        if temp is not None:
+            os.unlink(temp,dir_fd=dir_fd)
+
+
+def reset_password(directory):
+    """Atomically replace only an existing private management password."""
+    directory = Path(directory)
+    with _credential_directory(directory) as fd:
+        _credential_file(_PASSWORD_NAME,dir_fd=fd)
+        _replace_credential(fd,_PASSWORD_NAME,_new_password())
+    return directory/_PASSWORD_NAME
+
+
+def set_username(directory, username):
+    """Atomically persist an explicit local web username, never the password."""
+    username = _username_name(username)
+    with _credential_directory(directory) as fd:
+        _credential_file(_PASSWORD_NAME,dir_fd=fd)
+        try:
+            _credential_file(_USERNAME_NAME,dir_fd=fd)
+        except FileNotFoundError:
+            pass
+        _replace_credential(fd,_USERNAME_NAME,(username+"\n").encode("ascii"))
+    return username
+
+
+def _credential_cli(command,argv):
+    reset = command == "reset-password"
+    description = "Vervang het lokale beheerwachtwoord." if reset else "Verander de lokale beheergebruikersnaam."
+    parser = argparse.ArgumentParser(prog=f"laddy {command}",description=description)
+    parser.add_argument("--data",type=Path,default=Path.home()/".local/state/laddy")
+    if not reset:
+        parser.add_argument("name")
+    args = parser.parse_args(argv)
+    try:
+        if reset:
+            path = reset_password(args.data.absolute())
+            print(f"Beheerwachtwoord vernieuwd. Lees het privébestand: {path}")
+        else:
+            name = set_username(args.data.absolute(),args.name)
+            print(f"Beheergebruikersnaam gewijzigd in {name}. Het wachtwoord is niet gewijzigd.")
+    except (ValueError,OSError) as exc:
+        parser.exit(1,f"Aanmeldgegevens niet gewijzigd: {exc}\n")
 
 
 class Control:
@@ -32,10 +219,10 @@ class Control:
         self.state=json.loads(runtime.private_read(self.state_file))
         self.journal=directory/"pending.json"
         self.rollback=directory/"previous.json"
-        self.password=directory/"web-password"
-        if not self.password.exists():
-            runtime.atomic_write(self.password,(secrets.token_urlsafe(27)+"\n").encode())
-        self.auth=b"Basic "+base64.b64encode(b"laddy:"+runtime.private_read(self.password).strip())
+        self.password=directory/_PASSWORD_NAME
+        if not os.path.lexists(self.password):
+            runtime.atomic_write(self.password,_new_password())
+        _auth_for_password(self.password)
         self.csrf=secrets.token_urlsafe(32)
         self.caddy=runtime.Caddy(directory,caddy,route_port,management_port,public_https,public_http)
         self.edge=edge.Edge(ts)
@@ -51,6 +238,10 @@ class Control:
         except Exception:
             self.caddy.close()
             raise
+
+    @property
+    def auth(self):
+        return _auth_for_password(self.password)
 
     def preview(self, form):
         if self.frozen:
@@ -133,9 +324,9 @@ class Control:
         self.journal.unlink()
 
 
-def respond_class(control, port):
+def respond_class(control, port, serve_trust=None):
     host=f"127.0.0.1:{port}"
-    origin="http://"+host
+    localhost_origin="http://"+host
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self,*args): pass
@@ -158,11 +349,22 @@ def respond_class(control, port):
             self.wfile.write(raw)
 
         def authorized(self):
-            if self.headers.get_all("Host")!=[host] or self.client_address[0]!="127.0.0.1":
-                self.reply(403,"Gebruik http://"+host+" vanaf deze machine.","text/plain; charset=utf-8")
+            self.request_origin=None
+            if (self.client_address[0]=="127.0.0.1" and self.headers.get_all(_FUNNEL_HEADER) is None):
+                if (self.headers.get_all("Host")==[host] and
+                        not any(self.headers.get_all(k) is not None for k in _FORWARDED_HEADERS)):
+                    self.request_origin=localhost_origin
+                elif serve_trust:
+                    self.request_origin=serve_trust.request_origin(self.headers)
+            if self.request_origin is None:
+                self.reply(403,"Deze beheerinterface is niet beschikbaar vanaf deze verbinding.","text/plain; charset=utf-8")
                 return False
             values=self.headers.get_all("Authorization") or []
-            if len(values)!=1 or not hmac.compare_digest(values[0].encode(),control.auth):
+            try:
+                valid = len(values)==1 and hmac.compare_digest(values[0].encode(),control.auth)
+            except (ValueError,OSError):
+                valid = False
+            if not valid:
                 self.reply(401,"Laddy-beheerlogin vereist.","text/plain; charset=utf-8",auth=True)
                 return False
             return True
@@ -197,7 +399,7 @@ def respond_class(control, port):
 
         def do_POST(self):
             if not self.authorized(): return
-            if self.path not in ("/preview","/apply") or self.headers.get_all("Origin")!=[origin]:
+            if self.path not in ("/preview","/apply") or self.headers.get_all("Origin")!=[self.request_origin]:
                 return self.reply(403,"Ongeldige herkomst.","text/plain; charset=utf-8")
             try:
                 if self.headers.get("Transfer-Encoding") or self.headers.get_content_type()!="application/x-www-form-urlencoded":
@@ -230,8 +432,13 @@ def respond_class(control, port):
     return Handler
 
 
-def main():
-    parser=argparse.ArgumentParser(description="Laddy the Caddy, Linux routebeheer")
+def main(argv=None):
+    if argv is None:
+        argv = sys.argv[1:]
+    if argv and argv[0] in ("reset-password","set-username"):
+        return _credential_cli(argv[0],argv[1:])
+    parser=argparse.ArgumentParser(description="Laddy the Caddy, Linux routebeheer",
+                                   epilog="Aanmeldgegevens: laddy reset-password [--data MAP] of laddy set-username NAAM [--data MAP].")
     parser.add_argument("--data",type=Path,default=Path.home()/".local/state/laddy")
     parser.add_argument("--port",type=int,default=8877,help="Local administrative UI port")
     parser.add_argument("--proxy-port",type=int,default=8780,help="Local Caddy HTTP port; plus one for local HTTPS")
@@ -239,7 +446,16 @@ def main():
     parser.add_argument("--tailscale",nargs="?",const="tailscale",help="Opt in to managed Tailscale publication")
     parser.add_argument("--public-https-port",type=int,help="Opt in to direct HTTPS on this port, all interfaces")
     parser.add_argument("--public-http-port",type=int,help="Matching HTTP port, all interfaces")
-    a=parser.parse_args()
+    parser.add_argument("--trusted-serve-host",help="Exact HTTPS Host of an existing local Tailscale Serve proxy, never Funnel")
+    parser.add_argument("--trusted-device-file",type=Path,help="Owner-only 0600 file of allowed Tailscale device addresses")
+    a=parser.parse_args(argv)
+    if (a.trusted_serve_host is None) != (a.trusted_device_file is None):
+        parser.error("Stel --trusted-serve-host en --trusted-device-file samen in.")
+    try:
+        serve_trust=(ServeTrust(a.trusted_serve_host,a.trusted_device_file)
+                     if a.trusted_serve_host is not None else None)
+    except (ValueError,OSError) as exc:
+        parser.error(f"Ongeldige Tailscale Serve-instellingen: {exc}")
     plist=[a.port,a.proxy_port,a.proxy_port+1]+[p for p in (a.public_https_port,a.public_http_port) if p is not None]
     if min(plist)<1024 or max(plist)>65535 or len(set(plist))!=len(plist) or bool(a.public_https_port)!=bool(a.public_http_port):
         parser.error("Poorten moeten uniek zijn, vanaf 1024, ook beide publieke poorten wanneer geactiveerd.")
@@ -252,8 +468,9 @@ def main():
         # on startup when another instance is already listening there.
         with ThreadingHTTPServer(("127.0.0.1",a.port),BaseHTTPRequestHandler) as server:
             controller=Control(a.data.absolute(),a.caddy,a.proxy_port,a.port,a.tailscale,a.public_https_port,a.public_http_port)
-            server.RequestHandlerClass=respond_class(controller,a.port)
-            print(f"Laddy: http://127.0.0.1:{a.port} · gebruiker laddy · wachtwoordbestand {controller.password}",flush=True)
+            server.RequestHandlerClass=respond_class(controller,a.port,serve_trust)
+            username = _read_username(controller.password.with_name(_USERNAME_NAME))
+            print(f"Laddy: http://127.0.0.1:{a.port} · gebruiker {username} · wachtwoordbestand {controller.password}",flush=True)
             server.serve_forever()
     except KeyboardInterrupt:
         pass

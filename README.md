@@ -1,57 +1,66 @@
 # Laddy the Caddy
 
+**A [MegaVibe](https://megavibe.nl/) project.** A Linux control panel for Caddy routes you actually own.
+
 <img src="laddy/static/laddy-mascot.png" width="180" alt="Laddy, a green pixel mascot holding a wrench and an Ethernet cable">
 
-Laddy is a standalone Linux control panel for traffic that **Laddy owns**. It discovers what is installed, starts its own Caddy instance and lets you add, edit and remove complete routes through guided forms. It never silently imports, edits, restarts or takes over an existing system Caddy, Nginx or Apache. The older Luxor viewer can run alongside it.
+Laddy runs and manages **its own Caddy instance**. Use its guided Dutch interface to find local services, build a route, review what will change, and apply it. Your system Caddy, Nginx or Apache stays independent. Laddy does not import, replace or restart it.
+
+**Start here:** [Five-minute local demo](docs/quickstart.md) · [Install and operate](docs/operations.md) · [Security](SECURITY.md) · [Release notes](CHANGELOG.md)
 
 ## Install on Linux
 
-You need Python 3.10+, Caddy 2.8+ (tested with 2.11.7), and optionally `ss`, systemd and Tailscale. No root privileges or Python runtime dependencies are needed.
+You need Python 3.10+ and Caddy on your `PATH` (current test baseline: Caddy 2.11.7). Optional: `ss` for listener discovery, OpenSSL for local certificate inspection, systemd for a persistent user service, and Tailscale for Serve/Funnel. The app has no Python runtime dependencies and does not need root.
 
-Download the repository to a machine that has Caddy on its PATH. From the checkout, run:
+From a checkout or extracted source archive:
 
-    python3 -m laddy
+```sh
+python3 -m laddy
+```
 
-Or install the package in a virtual environment:
+Open **http://127.0.0.1:8877** on that machine. Sign in as `laddy` with the generated password in `~/.local/state/laddy/web-password`. Change the username with `laddy set-username NAME` and rotate the password with `laddy reset-password`. For remote use, [use an SSH tunnel or an explicitly configured private Serve route](docs/operations.md#remote-management). Never expose the management UI through Funnel or public DNS.
 
-    python3 -m venv ~/.local/share/laddy/venv
-    ~/.local/share/laddy/venv/bin/pip install .
-    ~/.local/share/laddy/venv/bin/laddy
+To install the `laddy` command, run this from the source directory instead:
 
-Open **http://127.0.0.1:8877** on the same machine. The username is `laddy`; the generated password is in `~/.local/state/laddy/web-password` (mode 0600). If using a remote machine, use a trusted SSH local forward to this address/port rather than publishing the management UI. Do not proxy the UI through Funnel. Laddy's Caddy administration socket is private and is not on port 2019. An optional **Certificaten** page reads the expiry of public certificates from the app’s own Caddy storage using `openssl` (it does not read keys). For repeated use, install the example user unit in `packaging/laddy.service` under `~/.config/systemd/user/`, then `systemctl --user daemon-reload` and `systemctl --user enable --now laddy`.
+```sh
+python3 -m venv ~/.local/share/laddy/venv
+~/.local/share/laddy/venv/bin/python -m pip install .
+~/.local/share/laddy/venv/bin/laddy
+```
 
-## Choose how traffic arrives
+For repeat use, see the [systemd user unit](docs/operations.md#run-as-a-user-service). This quick start installs from source, not a package registry.
 
-| Access | Ingress | Certificate |
+## Select the right ingress
+
+| Access | Who can connect? | HTTPS |
 | --- | --- | --- |
-| Local HTTP | Exact host and path on loopback port 8780 | None; only the same machine can connect |
-| Local HTTPS | Exact host and path on loopback port 8781 | Caddy local CA; import its public root certificate into clients you control |
-| Private Tailnet | A free configured Tailscale HTTPS device port | Tailscale manages HTTPS for the node's `.ts.net` hostname |
-| Funnel | A free port 8443 or 10000 accessible from the internet; 443 is deliberately never taken over | Tailscale manages HTTPS; the backend may still require an app login |
-| Direct public HTTPS | Exact custom domain/path; only active after explicit installation and apply | Caddy requests and renews a public ACME certificate |
+| Local HTTP | The same machine, on loopback | None |
+| Local HTTPS | The same machine, on loopback | Caddy's local CA. Trust the CA on clients you control. |
+| Private Tailnet | Clients allowed by your Tailnet policy | Tailscale manages HTTPS for the node's `.ts.net` hostname. |
+| Public Funnel | Anyone on the internet. Laddy uses port 8443 or 10000 and leaves 443 alone. | Tailscale manages HTTPS. |
+| Direct public | Anyone on the internet who can reach the configured ingress | Caddy requests and renews ACME certificates for your domain. Working public DNS and port delivery are required. |
 
-The default installation is loopback-only. For any route, enter a domain/host, path, local backend port, backend protocol, and access type. Discovery suggests host ports without contacting the backends or scanning a network. HTTPS between the visitor and Laddy is distinct from HTTP(S) between Laddy and the backend. Backends are loopback-only; HTTPS upstream certificate verification is not disabled.
+The default installation is **loopback-only**. Both Tailscale publishing and direct public HTTPS are opt-in. The route form separates client HTTPS from the HTTP(S) transport to your backend on `127.0.0.1`.
 
-**Internal CA:** The public root certificate may be found below `~/.local/state/laddy/caddy-data/caddy/pki/authorities/local/root.crt` after the first internal HTTPS route has been applied. Do not copy or disclose the signing key. Use a host entry or local DNS to associate the chosen hostname with loopback, and include port 8781 in the browser URL.
+**Routes:** choose the hostname, path, backend port and protocol, then the access type. Discovery suggests local listening ports without probing backends or scanning a network. Preview checks Caddy validation and relevant Tailscale ownership before showing the changes. Public routes require explicit confirmation on apply.
 
-**Tailscale:** Start with `python3 -m laddy --tailscale /usr/bin/tailscale`, after enabling HTTPS in your Tailnet and granting the running user only the necessary Tailscale operator rights. Configure Funnel permission in Tailscale beforehand if needed; Laddy does not enable organisation policy for you. Use the actual node hostname and the edge port shown in the route. One managed route per Tailscale edge port. Laddy refuses occupied ports and refuses to delete or overwrite a route that no longer matches an exact previously owned entry. It discovers Tailscale Services when reported by the local client, but does not publish to separate `svc:` Services. Tailscale availability depends on host permissions and the installed CLI.
+**Domeinen:** add a domain you manage or record a name you still need to register. Laddy does not buy domains, contact a registry for availability, change DNS or store registrar credentials. You complete registration and DNS yourself.
 
-**Direct public:** Start with both `--public-http-port 18080 --public-https-port 18443` only after you have planned the exposure. The two ports bind IPv4 on all interfaces only when an applicable route is applied. Your router or firewall must direct public ports 80 and 443 to these listeners, and the domain's public DNS must point to the ingress. Do not leave an AAAA record unless you provide working IPv6 delivery. Open only intended ingress, not the management UI or backend. Laddy validates the configuration before activation, but DNS propagation, external reachability, and certificate issuance depend on your network. Inspect Caddy's private log for ACME or bind failures; the app does not label certificate issuance as successful just because configuration was accepted.
+**Certificaten:** see how HTTPS is managed and, with OpenSSL, the expiry of a Caddy certificate found in Laddy's own storage. Tailscale expiry is not read. A valid configuration is not proof of public reachability or certificate issuance.
 
-**Domains:** The domain register distinguishes a domain you already own from one you still need to register. It does not purchase a domain or modify a registrar/DNS account. The registration screen links to a registrar’s checker. You review the availability and costs there, then complete registration and DNS yourself. The form does not imply a name is available just because the format is valid.
+**Terugzetten:** preview the previous successful revision before restoring it. Laddy keeps one rollback point. [Read the recovery notes](docs/operations.md#rollback-and-recovery) before configuring anything public.
 
-## Check, apply and roll back
+## Scope of the first release
 
-1. Choose **Routes** or **Domeinen**. Open an existing entry to edit it or create a new one.
-2. Select **Controleer**. Laddy shows a diff, asks Caddy to validate the candidate, and checks Tailscale port conflicts where applicable.
-3. Review the change and press **Toepassen**. Opening a route to the internet requires an explicit confirmation.
-4. **Terugzetten controleren** previews the previous successful revision; apply it only after review.
+- Standalone Linux service, Dutch web interface, light/dark theme, and a terminal-style Laddy mascot. <img src="laddy/static/laddy-icon.png" width="24" height="24" alt="Laddy favicon">
+- Loopback targets only. Laddy is not a general-purpose Caddyfile editor, a DNS manager, or a full Tailscale control plane.
+- Tailscale Services can be discovered when the client reports them, but Laddy does not advertise or edit `svc:` Services. Serve/Funnel are limited to exact, app-owned mappings on dedicated ports.
+- Tests cover a real isolated Caddy instance over local HTTP and local-CA HTTPS, configuration preview, apply and rollback. Public ACME and Tailscale publishing still need acceptance testing in your own environment.
 
-The standalone web service is local only; it has a generated management password, same-origin and CSRF checks, expiring one-use previews, an exclusive per-installation lock, and private changes stored in the chosen data directory. App settings do not contain registrar credentials. Laddy journals cross-process changes before attempting them. If recovery cannot be confirmed, it stops its own Caddy and refuses further changes; the pre-existing server is not touched. On restart after an interrupted transaction Laddy starts an empty Caddy and freezes writes. Before clearing the journal, stop Laddy, back up the directory, reconcile only the affected Tailscale mappings with the recorded prior state, and re-create the instance or restore the known prior state offline. Never delete unrelated Tailscale mappings just to clear a conflict.
+## Develop or report an issue
 
-## Verification
+```sh
+python3 -m unittest discover -s tests -v
+```
 
-    python3 -m unittest discover -s tests -v
-    python3 -m unittest -v
-
-`tests/test_integration.py` starts a temporary isolated app, Caddy and a mock backend, verifies preview/apply, a proxied response, local HTTPS with the isolated CA, and rollback. It never changes the existing router, production Caddy, DNS or Tailscale. Production exposure requires installation-specific acceptance testing.
+Read [how to contribute](CONTRIBUTING.md) and [how to report a security issue privately](SECURITY.md). Do not include production state, logs or credentials in issue reports.
