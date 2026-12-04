@@ -93,6 +93,22 @@ class ServeTrust:
         return None
 
 
+class PrivateIngresses:
+    """A small exact set of loopback-facing trusted TLS ingress authorities."""
+
+    def __init__(self, names, devices):
+        allowed=list(names)
+        if not 1<=len(allowed)<=8 or len(set(allowed))!=len(allowed):
+            raise ValueError("Configure one to eight distinct private authorities.")
+        self.entries=tuple(ServeTrust(name,devices) for name in allowed)
+
+    def request_origin(self,headers):
+        for target in self.entries:
+            origin=target.request_origin(headers)
+            if origin:return origin
+        return None
+
+
 _PASSWORD_NAME = "web-password"
 _USERNAME_NAME = "web-username"
 _PASSWORD_VALUE = re.compile(rb"[A-Za-z0-9_-]{20,128}")
@@ -478,13 +494,13 @@ def main(argv=None):
     parser.add_argument("--tailscale",nargs="?",const="tailscale",help="Opt in to managed Tailscale publication")
     parser.add_argument("--public-https-port",type=int,help="Opt in to direct HTTPS on this port, all interfaces")
     parser.add_argument("--public-http-port",type=int,help="Matching HTTP port, all interfaces")
-    parser.add_argument("--trusted-serve-host",help="Exact HTTPS Host of an existing local Tailscale Serve proxy, never Funnel")
+    parser.add_argument("--trusted-serve-host",action="append",help="Exact HTTPS Host of a verified private loopback-facing ingress (repeatable); never Funnel")
     parser.add_argument("--trusted-device-file",type=Path,help="Owner-only 0600 file of allowed Tailscale device addresses")
     a=parser.parse_args(argv)
     if (a.trusted_serve_host is None) != (a.trusted_device_file is None):
         parser.error("Stel --trusted-serve-host en --trusted-device-file samen in.")
     try:
-        serve_trust=(ServeTrust(a.trusted_serve_host,a.trusted_device_file)
+        serve_trust=(PrivateIngresses(a.trusted_serve_host,a.trusted_device_file)
                      if a.trusted_serve_host is not None else None)
     except (ValueError,OSError) as exc:
         parser.error(f"Ongeldige Tailscale Serve-instellingen: {exc}")
