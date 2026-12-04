@@ -1,12 +1,14 @@
 # Laddy the Caddy
 
+**English** · [Nederlands](README.nl.md)
+
 **Current release: Laddy 0.1 beta.** Validate in a test setup before routing production traffic.
 
 **A [MegaVibe](https://megavibe.nl/) project.** A Linux control panel for Caddy routes you actually own.
 
 <img src="laddy/static/laddy-mascot.png" width="180" alt="Laddy, a green pixel mascot holding a wrench and an Ethernet cable">
 
-Laddy runs and manages **its own Caddy instance**. Use its guided Dutch interface to find local services, build a route, review what will change, and apply it. Your system Caddy, Nginx or Apache stays independent. Laddy does not import, replace or restart it.
+Laddy runs and manages **its own Caddy instance**. Use its guided web interface to find local services, build a route, review what will change, and apply it. Choose English or Dutch in **Settings → Language** (**Instellingen → Taal**). Your system Caddy, Nginx or Apache stays independent. Laddy does not import, replace or restart it.
 
 **Start here:** [Five-minute local demo](docs/quickstart.md) · [Install and operate](docs/operations.md) · [Security](SECURITY.md) · [Release notes](CHANGELOG.md)
 
@@ -46,15 +48,15 @@ The default installation is **loopback-only**. Both Tailscale publishing and dir
 
 **Routes:** choose the hostname, path, backend port and protocol, then the access type. Discovery suggests local listening ports without probing backends or scanning a network. Preview checks Caddy validation and relevant Tailscale ownership before showing the changes. Public routes require explicit confirmation on apply.
 
-**Domeinen:** add a domain you manage or record a name you still need to register. Laddy does not buy domains, contact a registry for availability, change DNS or store registrar credentials. You complete registration and DNS yourself.
+**Domains:** add a domain you manage or record a name you still need to register. Laddy does not buy domains, contact a registry for availability, change DNS or store registrar credentials. You complete registration and DNS yourself.
 
-**Certificaten:** see how HTTPS is managed and, with OpenSSL, the expiry of a Caddy certificate found in Laddy's own storage. Tailscale expiry is not read. A valid configuration is not proof of public reachability or certificate issuance.
+**Certificates:** see how HTTPS is managed and, with OpenSSL, the expiry of a Caddy certificate found in Laddy's own storage. Tailscale expiry is not read. A valid configuration is not proof of public reachability or certificate issuance.
 
-**Terugzetten:** preview the previous successful revision before restoring it. Laddy keeps one rollback point. [Read the recovery notes](docs/operations.md#rollback-and-recovery) before configuring anything public.
+**Rollback:** preview the previous successful revision before restoring it. Laddy keeps one rollback point. [Read the recovery notes](docs/operations.md#rollback-and-recovery) before configuring anything public.
 
 ## Scope of the first release
 
-- Standalone Linux service, Dutch web interface, light/dark theme, and a terminal-style Laddy mascot. <img src="laddy/static/laddy-icon.png" width="24" height="24" alt="Laddy favicon">
+- Standalone Linux service, English/Dutch web interface, light/dark theme, and a terminal-style Laddy mascot. <img src="laddy/static/laddy-icon.png" width="24" height="24" alt="Laddy favicon">
 - Loopback targets only. Laddy is not a general-purpose Caddyfile editor, a DNS manager, or a full Tailscale control plane.
 - Tailscale Services can be discovered when the client reports them, but Laddy does not advertise or edit `svc:` Services. Serve/Funnel are limited to exact, app-owned mappings on dedicated ports.
 - Tests cover a real isolated Caddy instance over local HTTP and local-CA HTTPS, configuration preview, apply and rollback. Public ACME and Tailscale publishing still need acceptance testing in your own environment.

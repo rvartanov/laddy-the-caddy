@@ -4,6 +4,7 @@ import base64
 from contextlib import contextmanager
 import fcntl
 import hmac
+from http.cookies import SimpleCookie
 import ipaddress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -20,6 +21,7 @@ import time
 from urllib.parse import parse_qs, urlsplit
 
 from . import DISPLAY_VERSION, discovery, edge, model, runtime, ui
+from .web_strings import EN as WEB_EN
 
 
 _SERVE_HOSTNAME = re.compile(
@@ -335,7 +337,7 @@ def respond_class(control, port, serve_trust=None):
             super().setup()
             self.connection.settimeout(8)
 
-        def reply(self,code,body,kind="text/html; charset=utf-8",auth=False):
+        def reply(self,code,body,kind="text/html; charset=utf-8",auth=False,headers=None):
             raw=body.encode() if isinstance(body,str) else body
             self.send_response(code)
             self.send_header("Content-Type",kind)
@@ -344,9 +346,26 @@ def respond_class(control, port, serve_trust=None):
             self.send_header("X-Content-Type-Options","nosniff")
             self.send_header("Referrer-Policy","no-referrer")
             self.send_header("Content-Security-Policy","default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'")
+            for k,v in (headers or {}).items():self.send_header(k,v)
             if auth: self.send_header("WWW-Authenticate",'Basic realm="Laddy beheer", charset="UTF-8"')
             self.end_headers()
             self.wfile.write(raw)
+
+        def language(self):
+            raw=self.headers.get("Cookie","")
+            if len(raw)<2200:
+                try:
+                    jar=SimpleCookie(raw)
+                    if "laddy_lang" in jar and jar["laddy_lang"].value in ("nl","en"):return jar["laddy_lang"].value
+                except Exception:pass
+            for field in self.headers.get("Accept-Language","").split(",")[:12]:
+                base=field.split(";",1)[0].strip().lower().split("-",1)[0]
+                if base in ("nl","en"):return base
+            return "en"
+
+        def tr(self,s,error=False):
+            if self.language()=="nl":return s
+            return WEB_EN.get(s,"The change was not accepted. Check the form and current setup." if error else s)
 
         def authorized(self):
             self.request_origin=None
@@ -357,7 +376,7 @@ def respond_class(control, port, serve_trust=None):
                 elif serve_trust:
                     self.request_origin=serve_trust.request_origin(self.headers)
             if self.request_origin is None:
-                self.reply(403,"Deze beheerinterface is niet beschikbaar vanaf deze verbinding.","text/plain; charset=utf-8")
+                self.reply(403,self.tr("Deze beheerinterface is niet beschikbaar vanaf deze verbinding."),"text/plain; charset=utf-8")
                 return False
             values=self.headers.get_all("Authorization") or []
             try:
@@ -365,7 +384,7 @@ def respond_class(control, port, serve_trust=None):
             except (ValueError,OSError):
                 valid = False
             if not valid:
-                self.reply(401,"Laddy-beheerlogin vereist.","text/plain; charset=utf-8",auth=True)
+                self.reply(401,self.tr("Laddy-beheerlogin vereist."),"text/plain; charset=utf-8",auth=True)
                 return False
             return True
 
@@ -380,7 +399,13 @@ def respond_class(control, port, serve_trust=None):
                 state["certificates"]=runtime.certificate_status(control.caddy,control.state,paused=control.frozen)
             if control.frozen:
                 notice="Beheer is gepauzeerd: controleer herstelgegevens of afwijkende Tailscale-ingangen."
-            self.reply(code,ui.render(state,items,control.csrf,notice=notice,preview=preview,page=name))
+            lang=self.language()
+            if preview and lang=="en":
+                preview=dict(preview,title=self.tr(preview["title"]),
+                                  notes=[self.tr(x) for x in preview["notes"]],
+                                  summary=[x.replace('route(s) nieuw of gewijzigd,','route(s) added or changed,').replace('verwijderd.','removed.').replace('domein(en) in het register.','domain(s) in the registry.') for x in preview["summary"]],
+                                  diff=preview["diff"].replace('--- Actief','--- Active').replace('+++ Voorstel','+++ Proposal'))
+            self.reply(code,ui.render(state,items,control.csrf,notice=self.tr(notice,error=code>=400),preview=preview,page=name,lang=lang))
 
         def do_GET(self):
             if not self.authorized(): return
@@ -390,17 +415,17 @@ def respond_class(control, port, serve_trust=None):
                 try:
                     return self.reply(200,path.read_bytes(),"image/png")
                 except FileNotFoundError:
-                    return self.reply(404,"Geen icoon.","text/plain; charset=utf-8")
+                    return self.reply(404,self.tr("Geen icoon."),"text/plain; charset=utf-8")
             if u.path!="/":
-                return self.reply(404,"Pagina niet gevonden.","text/plain; charset=utf-8")
+                return self.reply(404,self.tr("Pagina niet gevonden."),"text/plain; charset=utf-8")
             p=parse_qs(u.query).get("page",["overview"])[0]
-            if p not in ("overview","routes","domains","discovery","certificates"): p="overview"
+            if p not in ("overview","routes","domains","discovery","certificates","settings"): p="overview"
             self.page(p)
 
         def do_POST(self):
             if not self.authorized(): return
-            if self.path not in ("/preview","/apply") or self.headers.get_all("Origin")!=[self.request_origin]:
-                return self.reply(403,"Ongeldige herkomst.","text/plain; charset=utf-8")
+            if self.path not in ("/preview","/apply","/language") or self.headers.get_all("Origin")!=[self.request_origin]:
+                return self.reply(403,self.tr("Ongeldige herkomst."),"text/plain; charset=utf-8")
             try:
                 if self.headers.get("Transfer-Encoding") or self.headers.get_content_type()!="application/x-www-form-urlencoded":
                     raise ValueError()
@@ -412,7 +437,13 @@ def respond_class(control, port, serve_trust=None):
                 form={key:value[0] for key,value in raw.items()}
                 if not hmac.compare_digest(form.pop("csrf","").encode(),control.csrf.encode()): raise ValueError()
             except (ValueError,OSError):
-                return self.reply(400,"Ongeldig of verlopen formulier.","text/plain; charset=utf-8")
+                return self.reply(400,self.tr("Ongeldig of verlopen formulier."),"text/plain; charset=utf-8")
+            if self.path=="/language":
+                if set(form)!={"lang"} or form["lang"] not in ("nl","en"):
+                    return self.reply(400,self.tr("Ongeldig of verlopen formulier."),"text/plain; charset=utf-8")
+                secure="; Secure" if self.request_origin.startswith("https:") else ""
+                return self.reply(303,b"","text/plain",headers={"Location":"/?page=settings",
+                        "Set-Cookie":f"laddy_lang={form['lang']}; Path=/; Max-Age=31536000; SameSite=Strict"+secure})
             p="domains" if form.get("action","").endswith("domain") else "routes"
             with control.lock:
                 try:

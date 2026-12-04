@@ -1,5 +1,7 @@
 # Security
 
+**English** · [Nederlands](SECURITY.nl.md)
+
 ## Supported releases
 
 Until a new release is available, use the latest published version in the 0.1 series. The development branch is not a deployment channel.

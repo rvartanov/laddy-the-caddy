@@ -42,7 +42,7 @@ def req(url, values=None, headers=None, context=None):
     data=None if values is None else urllib.parse.urlencode(values).encode()
     opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),urllib.request.HTTPSHandler(context=context))
     try:
-        with opener.open(urllib.request.Request(url, data=data, headers=headers or {}),timeout=4) as r:
+        with opener.open(urllib.request.Request(url, data=data, headers={"Accept-Language":"nl", **(headers or {})}),timeout=4) as r:
             return r.status,r.read().decode()
     except urllib.error.HTTPError as e:
         with e:

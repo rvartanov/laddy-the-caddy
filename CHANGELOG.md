@@ -6,7 +6,7 @@
 
 First public release of Laddy the Caddy, a MegaVibe project.
 
-- Standalone Linux service with a guided Dutch web console and optional systemd user unit.
+- Standalone Linux service with a guided English and Dutch web console and optional systemd user unit.
 - Add, edit and remove complete hostname/path routes to loopback services. Review a diff, validate with Caddy, explicitly apply, and roll back one successful revision.
 - Read-only discovery of proxy tools, listening ports and Tailscale exposure where local tooling permits.
 - Local HTTP, local-CA HTTPS, opt-in Tailscale Serve/Funnel and opt-in direct public HTTPS with Caddy ACME.

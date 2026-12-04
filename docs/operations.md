@@ -1,5 +1,7 @@
 # Install and operate Laddy
 
+**English** · [Nederlands](operations.nl.md)
+
 Read the [local demo](quickstart.md) first. Use a dedicated, unprivileged Linux account with exclusive access to its state directory. Keep Caddy and optional tools on a trusted executable path. Verify tool versions against the [release notes](../CHANGELOG.md). Do not run Laddy as root or as an existing reverse proxy's service account.
 
 ## Default ports and files
@@ -13,6 +15,7 @@ Read the [local demo](quickstart.md) first. Use a dedicated, unprivileged Linux 
 | Laddy state | `~/.local/state/laddy` | Owner only, mode 0700 |
 | Log and settings | `caddy.log`, `state.json`, `previous.json` | Private; may expose service details |
 | Management credential | `web-password` | Private; mode 0600 |
+| Custom management username | `web-username` | Private; mode 0600. If absent, the username is `laddy`. |
 | Certificate storage | `caddy-data/` | Private; contains signing and site keys |
 
 Run `python3 -m laddy --help` or `laddy --help` for `--data`, `--port`, `--proxy-port` and optional ingress flags. Choose distinct unused high ports. Local HTTPS always uses the configured local HTTP port plus one. For a route to work, its backend must be reachable at `127.0.0.1:<port>`; entering a path narrows matching but does not strip the prefix or rewrite the app.
@@ -78,8 +81,8 @@ laddy --public-http-port 18080 --public-https-port 18443
 
 1. Set public DNS for your own hostname (for example `app.example.org`, which is only a placeholder here). Do not advertise an IPv6 record unless you provide working IPv6 delivery to the intended ingress.
 2. Arrange delivery of public TCP 80/443 to the configured high ports from your controlled router or ingress. The two listeners bind IPv4 on all interfaces only when an applicable route is applied. Limit firewall/NAT to the intended ingress. Do not forward the UI or the backend.
-3. Preview and apply the **Publiek via Caddy** route. Confirm that you intend internet access. This can trigger public ACME issuance for the configured hostname.
-4. Verify the TLS certificate and the application response from a separate client. A successful apply means only that Laddy loaded the configuration. If issuance fails, check **Certificaten**, Caddy's private log, DNS and reachability. Laddy cannot fix a registrar, firewall, conflicting proxy, or ACME rate limit for you.
+3. Preview and apply the **Public via Caddy** route. Confirm that you intend internet access. This can trigger public ACME issuance for the configured hostname.
+4. Verify the TLS certificate and the application response from a separate client. A successful apply means only that Laddy loaded the configuration. If issuance fails, check **Certificates**, Caddy's private log, DNS and reachability. Laddy cannot fix a registrar, firewall, conflicting proxy, or ACME rate limit for you.
 
 If your site uses an existing public proxy, plan the listener and hostname ownership before enabling this mode. Laddy does not modify existing reverse proxies.
 
@@ -89,7 +92,7 @@ The local Caddy CA is not a public certificate authority. When using it for a se
 
 ## Rollback and recovery
 
-**Routine revert:** Open **Overzicht → Terugzetten controleren** to preview the previous successful revision. Apply only after review. This is a one-revision checkpoint, not a backup or revision history.
+**Routine revert:** Open **Overview → Review rollback** to preview the previous successful revision. Apply only after review. This is a one-revision checkpoint, not a backup or revision history.
 
 **Failed apply:** Laddy attempts to restore its prior Caddy config and exact owned Tailscale mappings. If restoration cannot be confirmed, it stops its own Caddy and pauses writes. If a transaction was interrupted, it retains `pending.json` and starts its own Caddy empty. Your system Caddy is separate. A conflicting or drifted edge mapping can also suspend management.
 

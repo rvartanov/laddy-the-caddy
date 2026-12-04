@@ -102,21 +102,49 @@ class UITests(unittest.TestCase):
         self.assertIn('<title>Overzicht · Laddy</title>',html)
         self.assertEqual([f["action"]["value"] for a,f in doc.forms],["rollback"])
         active=[a["href"] for t,a in doc.tags if t=="a" and a.get("aria-current")=="page"]
-        self.assertEqual(active,["/?page=overview"])
+        # There is one current link in each mutually exclusive responsive menu.
+        self.assertEqual(active,["/?page=overview","/?page=overview"])
         self.assertIn("Publieke routes",html)
+
+    def test_house_shell_theme_and_no_external_assets(self):
+        default=Doc(render(STATE,DISCOVERY,CSRF))
+        self.assertEqual([a for t,a in default.tags if t=="html"], [{"lang":"nl"}])
+        self.assertEqual([a.get("class") for t,a in default.tags if t=="header"],["ds-top"])
+        self.assertEqual([a.get("class") for t,a in default.tags if t=="nav"],["ds-nav","ds-nav-mobile"])
+        self.assertEqual([a.get("class") for t,a in default.tags if t=="main"],["ds-main"])
+        self.assertFalse(any(t=="script" for t,a in default.tags))
+        for mode in ("light","dark"):
+            forced=Doc(render(STATE,DISCOVERY,CSRF,theme=mode))
+            self.assertEqual([a.get("data-theme") for t,a in forced.tags if t=="html"],[mode])
+        bad=Doc(render(STATE,DISCOVERY,CSRF,theme='dark" onload="bad'))
+        self.assertEqual([a for t,a in bad.tags if t=="html"], [{"lang":"nl"}])
 
     @unittest.skipUnless(shutil.which("google-chrome"), "Chromium niet beschikbaar")
     def test_mobile_and_desktop_layout(self):
         fixture=render(STATE,DISCOVERY,CSRF,page="routes")
         fixture=fixture.replace("</body>", """
         <script>
-        const d=document; const editor=d.querySelector("details");
+        const d=document; const css=e=>getComputedStyle(e);
+        const editor=d.querySelector(".ds-main details");
         editor.querySelector("summary").click();
         const closedOk=editor.open;
         const inputs=[...editor.querySelectorAll("input:not([type=hidden]),select")];
         const controlOk=inputs.every(x=>x.getBoundingClientRect().width>0&&x.getBoundingClientRect().height>=44);
         const overflow=d.documentElement.scrollWidth>innerWidth;
-        d.documentElement.dataset.fixtureResult=closedOk&&controlOk&&!overflow?"OK":"FAIL";
+        const desktop=d.querySelector(".ds-nav"), mobile=d.querySelector(".ds-nav-mobile");
+        const small=matchMedia("(max-width:600px)").matches;
+        const show=el=>el.getClientRects().length > 0;
+        const current=small?mobile.querySelector("[aria-current=page]"):desktop.querySelector("[aria-current=page]");
+        const navOk=small?show(mobile)&&!show(desktop)&&show(current)&&
+            [...mobile.querySelectorAll("a")].every(x=>x.getBoundingClientRect().height>=44)
+          : show(desktop)&&!show(mobile)&&!show(current);
+        const group=d.querySelector(".ds-nav-menu.ds-current");
+        group.querySelector("summary").click();
+        const disclosed=small || show(current);
+        const sticky=css(d.querySelector("header")).position==="sticky";
+        const dark=matchMedia("(prefers-color-scheme: dark)").matches;
+        const palette=css(d.body).backgroundColor===(dark?"rgb(16, 27, 34)":"rgb(244, 246, 245)");
+        d.documentElement.dataset.fixtureResult=closedOk&&controlOk&&!overflow&&navOk&&disclosed&&sticky&&palette?"OK":"FAIL";
         </script></body>""")
         with tempfile.TemporaryDirectory() as working:
             tmp=Path(working)
@@ -142,3 +170,54 @@ class UITests(unittest.TestCase):
         for page in ("overview","routes","domains"):
             self.assertFalse(Doc(render({**STATE,"management_readonly":True},DISCOVERY,CSRF,page=page)).forms)
         self.assertFalse(Doc(render({**STATE,"rollback_available":False},DISCOVERY,CSRF)).forms)
+
+    def test_both_languages_cover_all_pages(self):
+        from laddy.ui_strings import CATALOGS
+        self.assertEqual(CATALOGS["nl"].keys(),CATALOGS["en"].keys())
+        self.assertGreater(len(CATALOGS["nl"]),130)
+        for lang, headings in (
+            ("nl", {"overview":"Overzicht","routes":"Routes","domains":"Domeinen","discovery":"Ontdekken","certificates":"Certificaten","settings":"Instellingen"}),
+            ("en", {"overview":"Overview","routes":"Routes","domains":"Domains","discovery":"Discovery","certificates":"Certificates","settings":"Settings"}),
+        ):
+            for page,title in headings.items():
+                with self.subTest(lang=lang,page=page):
+                    html=render(STATE,DISCOVERY,CSRF,page=page,lang=lang)
+                    doc=Doc(html)
+                    self.assertIn(f'<h1>{title}</h1>',html)
+                    self.assertEqual([a.get("lang") for t,a in doc.tags if t=="html"],[lang])
+                    self.assertEqual([a.get("aria-label") for t,a in doc.tags if t=="nav"],
+                                     ["Hoofdnavigatie" if lang=="nl" else "Main navigation"]*2)
+                    self.assertEqual(any(a["action"]=="/language" for a,f in doc.forms),page=="settings")
+
+    def test_language_form_does_not_touch_route_configuration(self):
+        doc=Doc(render(STATE,DISCOVERY,CSRF,page="settings",lang="en"))
+        a,f=doc.forms[0]
+        self.assertEqual(len(doc.forms),1)
+        self.assertEqual(a,{"method":"post","action":"/language"})
+        self.assertEqual(set(f),{"csrf","lang"})
+        self.assertEqual(f["csrf"]["value"],CSRF)
+        selected=[a["value"] for t,a in doc.tags if t=="option" and "selected" in a]
+        self.assertEqual(selected,["en"])
+        active=[a["href"] for t,a in doc.tags if t=="a" and a.get("aria-current")=="page"]
+        self.assertEqual(active,["/?page=settings"])
+        fallback=render(STATE,DISCOVERY,CSRF,page="settings",lang='evil"><svg')
+        self.assertIn('<html lang="nl">',fallback)
+        self.assertNotIn('evil',fallback)
+
+    def test_english_covers_security_scope_https_and_dynamic_certificates(self):
+        for phrase in ("Public on the internet","Private via Tailscale","clients must first trust this CA",
+                       "The app’s own protocol","Port 443 is left untouched"):
+            self.assertIn(phrase,render(STATE,DISCOVERY,CSRF,page="routes",lang="en"))
+        cert={**STATE,"certificates":[
+            {"domain":"app.example.org","issuer":"Caddy · lokale CA","state":"Geldig in Caddy-opslag","expires":"2030-01-03 15:06 UTC"},
+            {"domain":"node.example.org","issuer":"Tailscale","state":"Door Tailscale beheerd; vervaldatum niet uitgelezen","expires":""},
+        ]}
+        en=render(cert,DISCOVERY,CSRF,page="certificates",lang="en")
+        for phrase in ("Caddy · local CA","Valid in Caddy storage","expiration not checked","3-1-2030 15:06 UTC"):
+            self.assertIn(phrase,en)
+        self.assertNotIn("Geldig",en)
+        self.assertIn("Access denied",render(STATE,DISCOVERY,CSRF,page="discovery",lang="en"))
+        html=render(STATE,DISCOVERY,CSRF,preview={"token":"fixture","public":True,"notes":["A server-localised note"]},lang="en")
+        self.assertIn("I confirm this change can make a service publicly accessible.",html)
+        self.assertIn("A server-localised note",html)
+        self.assertEqual([f["ack_public"]["value"] for a,f in Doc(html).forms],["yes"])
