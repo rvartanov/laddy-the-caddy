@@ -1,5 +1,7 @@
 # Laddy the Caddy
 
+<img src="laddy/static/laddy-mascot.png" width="180" alt="Laddy, a green pixel mascot holding a wrench and an Ethernet cable">
+
 Laddy is a standalone Linux control panel for traffic that **Laddy owns**. It discovers what is installed, starts its own Caddy instance and lets you add, edit and remove complete routes through guided forms. It never silently imports, edits, restarts or takes over an existing system Caddy, Nginx or Apache. The older Luxor viewer can run alongside it.
 
 ## Install on Linux
