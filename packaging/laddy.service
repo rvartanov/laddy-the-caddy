@@ -1,0 +1,14 @@
+[Unit]
+Description=Laddy the Caddy standalone management app
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/share/laddy/venv/bin/laddy
+Restart=on-failure
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target
