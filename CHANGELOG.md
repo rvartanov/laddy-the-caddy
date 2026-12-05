@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0 beta 5
+
+- Keep an active private HTTPS session when following the dashboard link from another site; exact-origin and form token checks still protect submissions.
+
+Nederlands: je sessie blijft geldig wanneer je Laddy via een link op een andere site opnieuw opent. De formulierbeveiliging blijft actief.
+
 ## 0.1.0 beta 4
 
 - Show a normal mobile-friendly sign-in page on the approved private HTTPS route instead of a browser Basic prompt. The existing credentials, device allowlist, local Basic sign-in and public exposure policy are unchanged.

@@ -16,7 +16,11 @@ FAIL_WINDOW = 60
 
 
 def cookie_header(token, age):
-    return f"{COOKIE}={token}; Path=/; Max-Age={age}; Secure; HttpOnly; SameSite=Strict"
+    # A signed-in user may open the dashboard from a different site (e.g. LED).
+    # Lax admits that top-level navigation, not cross-site POSTs. The short
+    # form ticket stays Strict, and all mutations still need Origin and CSRF.
+    same_site = "Strict" if age == FORM_AGE else "Lax"
+    return f"{COOKIE}={token}; Path=/; Max-Age={age}; Secure; HttpOnly; SameSite={same_site}"
 
 
 def cookie_token(headers):

@@ -108,3 +108,5 @@ The local Caddy CA is not a public certificate authority. When using it for a se
 For a migration, back up configuration and CA material privately, review DNS and port delivery for the new host, and explicitly re-establish Tailscale ownership there. Do not copy identity secrets to a public repo or co-run two instances with one state directory.
 
 [Back to the project](../README.md) · [Security notes](../SECURITY.md)
+
+The browser session remains available when reopening Laddy via a top-level dashboard link on another site. Cross-site submissions are still rejected.
