@@ -107,3 +107,5 @@ De lokale CA van Caddy is geen publieke certificaatautoriteit. Gebruik je haar v
 Maak bij een migratie privé een back-up van de configuratie en het CA-materiaal. Controleer DNS en poortdoorsturing voor de nieuwe host en stel expliciet vast welke Tailscale-ingangen die host mag beheren. Kopieer geen identiteitsgeheimen naar een publieke repository en laat niet twee instanties tegelijk dezelfde gegevensmap gebruiken.
 
 [Terug naar het project](../README.nl.md) · [Beveiliging](../SECURITY.nl.md)
+
+Je browsersessie blijft geldig als je Laddy via een link op een andere site opnieuw opent. Formulieren van andere sites blijven geblokkeerd.

@@ -86,7 +86,7 @@ class ServeAuthTests(unittest.TestCase):
 
     def check_cookie(self, headers, age):
         cookie, *attrs = headers["Set-Cookie"].split("; ")
-        self.assertEqual(set(attrs), {"Path=/", "Secure", "HttpOnly", "SameSite=Strict", f"Max-Age={age}"})
+        self.assertEqual(set(attrs), {"Path=/", "Secure", "HttpOnly", "SameSite=Strict" if age == browser_auth.FORM_AGE else "SameSite=Lax", f"Max-Age={age}"})
         self.assertRegex(cookie, r"^__Host-laddy=[a-zA-Z0-9_-]{43}$")
         return cookie
 
