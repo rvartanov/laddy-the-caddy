@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.0 beta 4
+
+- Show a normal mobile-friendly sign-in page on the approved private HTTPS route instead of a browser Basic prompt. The existing credentials, device allowlist, local Basic sign-in and public exposure policy are unchanged.
+- Normalize the default HTTPS port when comparing browser host and origin.
+
+Nederlands: de afgeschermde HTTPS-ingang krijgt een mobiel aanmeldformulier. Je bestaande gebruikersnaam en wachtwoord blijven gelden. Lokale Basic-aanmelding, apparaatcontrole en publieke toegang blijven ongewijzigd. De standaardpoort voor HTTPS wordt correct vergeleken.
+
 ## 0.1.0 beta 3
 
 - Fixed same-origin browser forms that could be rejected with “Invalid origin”, including the language switch. The exact-origin and CSRF checks are unchanged.

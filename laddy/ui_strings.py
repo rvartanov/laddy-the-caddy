@@ -1,6 +1,15 @@
 """Public UI copy in both locales. A row is key | Nederlands | English."""
 
 COPY = """
+signin|Inloggen|Sign in
+signin_title|Inloggen bij Laddy|Sign in to Laddy
+signin_help|Gebruik je gebruikersnaam en wachtwoord voor Laddy-beheer.|Use your Laddy management username and password.
+username|Gebruikersnaam|Username
+password|Wachtwoord|Password
+signin_failed|Controleer je gebruikersnaam en wachtwoord en probeer het opnieuw.|Check your username and password and try again.
+signin_expired|Je inlogformulier is verlopen. Log opnieuw in.|Your sign-in form has expired. Please sign in again.
+signin_limited|Te veel inlogpogingen. Probeer het over een minuut opnieuw.|Too many sign-in attempts. Try again in a minute.
+signout|Uitloggen|Sign out
 overview|Overzicht|Overview
 routes|Routes|Routes
 domains|Domeinen|Domains

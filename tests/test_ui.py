@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from html.parser import HTMLParser
 
-from laddy.ui import render
+from laddy.ui import render, signin
 
 
 class Doc(HTMLParser):
@@ -45,6 +45,32 @@ DISCOVERY = {
 CSRF='csrf"><script>'
 
 class UITests(unittest.TestCase):
+    def test_signin_mobile_fields_in_keyboard_order(self):
+        for lang, title, user, password, submit in (
+                ("en", "Sign in to Laddy", "Username", "Password", "Sign in"),
+                ("nl", "Inloggen bij Laddy", "Gebruikersnaam", "Wachtwoord", "Inloggen")):
+            html = signin(lang, CSRF, 200)
+            doc = Doc(html)
+            self.assertIn(f'<html lang="{lang}">', html)
+            self.assertIn(f"<h1>{title}</h1>", html)
+            self.assertIn("width=device-width", html)
+            self.assertIn(f"<label>{user}<input", html)
+            self.assertIn(f"<label>{password}<input", html)
+            self.assertIn(f">{submit}</button>", html)
+            (form, fields), = doc.forms
+            self.assertEqual(form, {"method": "post", "action": "/login"})
+            self.assertEqual(list(fields), ["csrf", "username", "password"])
+            self.assertEqual(fields["csrf"]["type"], "hidden")
+            controls = [(tag, a) for tag, a in doc.tags if tag in ("input", "button") and a["type"] != "hidden"]
+            self.assertEqual([a["type"] for tag, a in controls], ["text", "password", "submit"])
+            for name, completion, hint in (("username", "username", "next"), ("password", "current-password", "go")):
+                self.assertEqual(fields[name]["autocomplete"], completion)
+                self.assertEqual(fields[name]["enterkeyhint"], hint)
+                self.assertNotIn("value", fields[name])
+            self.assertNotIn("tabindex", html)
+            self.assertNotIn("<script", html)
+            self.assertNotIn("href=", html)
+
     def test_routes_render_fields_and_scope(self):
         html=render(STATE,DISCOVERY,CSRF,page="routes")
         doc=Doc(html)
