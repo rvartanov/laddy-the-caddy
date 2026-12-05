@@ -20,7 +20,7 @@ import threading
 import time
 from urllib.parse import parse_qs, urlsplit
 
-from . import DISPLAY_VERSION, discovery, edge, model, runtime, ui
+from . import DISPLAY_VERSION, browser_auth, discovery, edge, model, runtime, ui
 from .web_strings import EN as WEB_EN
 
 
@@ -52,8 +52,8 @@ class ServeTrust:
                 or name.rsplit(".", 1)[-1].isdigit()
                 or sep and (not _SERVE_PORT.fullmatch(port) or not 1 <= int(port) <= 65535)):
             raise ValueError("Gebruik een kleine-letter DNS-hostnaam met eventueel :poort, zonder schema of pad.")
-        self.host = host
-        self.origin = "https://" + (name if port == "443" else host)
+        self.host = name if port == "443" else host
+        self.origin = "https://" + self.host
         self.device_file = Path(device_file)
         self.addresses()  # Fail on a misconfigured explicit opt-in before opening the server.
 
@@ -101,6 +101,8 @@ class PrivateIngresses:
         if not 1<=len(allowed)<=8 or len(set(allowed))!=len(allowed):
             raise ValueError("Configure one to eight distinct private authorities.")
         self.entries=tuple(ServeTrust(name,devices) for name in allowed)
+        if len({entry.host for entry in self.entries}) != len(self.entries):
+            raise ValueError("Configureer elke privé-HTTPS-ingang één keer.")
 
     def request_origin(self,headers):
         for target in self.entries:
@@ -119,7 +121,7 @@ def _new_password():
     return (secrets.token_urlsafe(27) + "\n").encode("ascii")
 
 
-def _credential_file(path, *, dir_fd=None):
+def _credential_snapshot(path, *, dir_fd=None):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
     with os.fdopen(fd,"rb") as f:
         st = os.fstat(f.fileno())
@@ -129,7 +131,11 @@ def _credential_file(path, *, dir_fd=None):
         value = f.read(513)
     if len(value) > 512:
         raise ValueError("Het aanmeldbestand is te groot.")
-    return value
+    return value, (st.st_dev, st.st_ino, st.st_ctime_ns)
+
+
+def _credential_file(path, *, dir_fd=None):
+    return _credential_snapshot(path, dir_fd=dir_fd)[0]
 
 
 def _username_name(value):
@@ -138,20 +144,26 @@ def _username_name(value):
     return value
 
 
-def _read_username(path):
+def _username_snapshot(path):
     try:
-        value = _credential_file(path)
+        value, stamp = _credential_snapshot(path)
     except FileNotFoundError:
-        return "laddy"  # Backward compatibility: no file was created on prior installs.
-    return _username_name(value.decode("ascii").removesuffix("\n"))
+        return "laddy", None
+    return _username_name(value.decode("ascii").removesuffix("\n")), stamp
 
 
-def _auth_for_password(path):
-    value = _credential_file(path).strip()
+def _read_username(path):
+    return _username_snapshot(path)[0]
+
+
+def _credentials(path):
+    raw, password_stamp = _credential_snapshot(path)
+    value = raw.strip()
     if not _PASSWORD_VALUE.fullmatch(value):
         raise ValueError("Ongeldig wachtwoordbestand.")
-    username = _read_username(path.with_name(_USERNAME_NAME)).encode("ascii")
-    return b"Basic " + base64.b64encode(username + b":" + value)
+    username, username_stamp = _username_snapshot(path.with_name(_USERNAME_NAME))
+    auth = b"Basic " + base64.b64encode(username.encode("ascii") + b":" + value)
+    return auth, (password_stamp, username_stamp)
 
 
 @contextmanager
@@ -240,7 +252,7 @@ class Control:
         self.password=directory/_PASSWORD_NAME
         if not os.path.lexists(self.password):
             runtime.atomic_write(self.password,_new_password())
-        _auth_for_password(self.password)
+        _credentials(self.password)
         self.csrf=secrets.token_urlsafe(32)
         self.caddy=runtime.Caddy(directory,caddy,route_port,management_port,public_https,public_http)
         self.edge=edge.Edge(ts)
@@ -259,7 +271,7 @@ class Control:
 
     @property
     def auth(self):
-        return _auth_for_password(self.password)
+        return _credentials(self.password)[0]
 
     def preview(self, form):
         if self.frozen:
@@ -346,6 +358,8 @@ def respond_class(control, port, serve_trust=None):
     host=f"127.0.0.1:{port}"
     localhost_origin="http://"+host
 
+    browser = browser_auth.BrowserAuth()
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self,*args): pass
 
@@ -386,7 +400,7 @@ def respond_class(control, port, serve_trust=None):
             if self.language()=="nl":return s
             return WEB_EN.get(s,"The change was not accepted. Check the form and current setup." if error else s)
 
-        def authorized(self):
+        def check_ingress(self):
             self.request_origin=None
             if (self.client_address[0]=="127.0.0.1" and self.headers.get_all(_FUNNEL_HEADER) is None):
                 if (self.headers.get_all("Host")==[host] and
@@ -397,15 +411,46 @@ def respond_class(control, port, serve_trust=None):
             if self.request_origin is None:
                 self.reply(403,self.tr("Deze beheerinterface is niet beschikbaar vanaf deze verbinding."),"text/plain; charset=utf-8")
                 return False
-            values=self.headers.get_all("Authorization") or []
-            try:
-                valid = len(values)==1 and hmac.compare_digest(values[0].encode(),control.auth)
-            except (ValueError,OSError):
-                valid = False
-            if not valid:
-                self.reply(401,self.tr("Laddy-beheerlogin vereist."),"text/plain; charset=utf-8",auth=True)
-                return False
             return True
+
+        def authenticate(self):
+            self.ticket = None
+            self.csrf = control.csrf
+            private = self.request_origin != localhost_origin
+            values = self.headers.get_all("Authorization")
+            try:
+                self.expected, self.generation = _credentials(control.password)
+            except (ValueError, OSError):
+                self.reply(401, self.tr("Laddy-beheerlogin vereist."), auth=not private)
+                return False
+            if values is not None or not private:
+                if values and len(values) == 1 and hmac.compare_digest(values[0].encode(), self.expected):
+                    return True
+                self.reply(401, self.tr("Laddy-beheerlogin vereist."), auth=not private)
+                return False
+            self.token = browser_auth.cookie_token(self.headers)
+            self.ticket = browser.lookup(self.token, self.request_origin, self.generation)
+            if self.ticket:
+                self.csrf = self.ticket.csrf
+                if self.ticket.generation is not None or (self.path == "/login" and self.command == "POST"):
+                    return True
+            if self.command == "POST" and self.path == "/login":
+                if self.headers.get_all("Origin") == [self.request_origin]:
+                    self.signin(400)
+                else:
+                    self.reply(403, self.tr("Ongeldige herkomst."))
+            elif self.command == "GET" and urlsplit(self.path).path in ("/", "/login"):
+                self.signin()
+            else:
+                self.reply(401, self.tr("Laddy-beheerlogin vereist."))
+            return False
+
+        def signin(self, code=200):
+            headers = {}
+            if self.ticket is None:
+                token, self.ticket = browser.begin(self.request_origin)
+                headers["Set-Cookie"] = browser_auth.cookie_header(token, browser_auth.FORM_AGE)
+            self.reply(code, ui.signin(self.language(), self.ticket.csrf, code), headers=headers)
 
         def page(self, name="overview", notice="", preview=None, code=200):
             try:
@@ -424,11 +469,13 @@ def respond_class(control, port, serve_trust=None):
                                   notes=[self.tr(x) for x in preview["notes"]],
                                   summary=[x.replace('route(s) nieuw of gewijzigd,','route(s) added or changed,').replace('verwijderd.','removed.').replace('domein(en) in het register.','domain(s) in the registry.') for x in preview["summary"]],
                                   diff=preview["diff"].replace('--- Actief','--- Active').replace('+++ Voorstel','+++ Proposal'))
-            self.reply(code,ui.render(state,items,control.csrf,notice=self.tr(notice,error=code>=400),preview=preview,page=name,lang=lang))
+            self.reply(code,ui.render(state,items,self.csrf,notice=self.tr(notice,error=code>=400),preview=preview,page=name,lang=lang,has_session=self.ticket is not None))
 
         def do_GET(self):
-            if not self.authorized(): return
+            if not self.check_ingress() or not self.authenticate(): return
             u=urlsplit(self.path)
+            if u.path == "/login" and self.ticket:
+                return self.signin()
             if u.path=="/icon.png":
                 path=Path(__file__).with_name("static")/"laddy-icon.png"
                 try:
@@ -442,8 +489,11 @@ def respond_class(control, port, serve_trust=None):
             self.page(p)
 
         def do_POST(self):
-            if not self.authorized(): return
-            if self.path not in ("/preview","/apply","/language") or self.headers.get_all("Origin")!=[self.request_origin]:
+            if not self.check_ingress() or not self.authenticate(): return
+            paths = ("/preview", "/apply", "/language")
+            if self.ticket:
+                paths += ("/login", "/logout")
+            if self.path not in paths or self.headers.get_all("Origin")!=[self.request_origin]:
                 return self.reply(403,self.tr("Ongeldige herkomst."),"text/plain; charset=utf-8")
             try:
                 if self.headers.get("Transfer-Encoding") or self.headers.get_content_type()!="application/x-www-form-urlencoded":
@@ -454,9 +504,26 @@ def respond_class(control, port, serve_trust=None):
                              keep_blank_values=True,max_num_fields=16,errors="strict")
                 if any(len(value)!=1 for value in raw.values()): raise ValueError()
                 form={key:value[0] for key,value in raw.items()}
-                if not hmac.compare_digest(form.pop("csrf","").encode(),control.csrf.encode()): raise ValueError()
+                if not hmac.compare_digest(form.pop("csrf","").encode(),self.csrf.encode()): raise ValueError()
             except (ValueError,OSError):
                 return self.reply(400,self.tr("Ongeldig of verlopen formulier."),"text/plain; charset=utf-8")
+            if self.path == "/login":
+                if set(form) != {"username", "password"}:
+                    return self.reply(400, self.tr("Ongeldig of verlopen formulier."))
+                supplied = b"Basic " + base64.b64encode((form["username"] + ":" + form["password"]).encode())
+                device = _device_address(self.headers["X-Forwarded-For"])
+                code, token = browser.login(self.token, self.ticket, device, supplied, self.expected, self.generation)
+                if code in (401, 429):
+                    return self.signin(code)
+                if code != 303:
+                    return self.reply(code, self.tr("Ongeldig of verlopen formulier."))
+                return self.reply(303, b"", headers={"Location": "/",
+                    "Set-Cookie": browser_auth.cookie_header(token, browser_auth.SESSION_AGE)})
+            if self.path == "/logout":
+                if form:
+                    return self.reply(400, self.tr("Ongeldig of verlopen formulier."))
+                browser.logout(self.token)
+                return self.reply(303, b"", headers={"Location": "/", "Set-Cookie": browser_auth.cookie_header("", 0)})
             if self.path=="/language":
                 if set(form)!={"lang"} or form["lang"] not in ("nl","en"):
                     return self.reply(400,self.tr("Ongeldig of verlopen formulier."),"text/plain; charset=utf-8")

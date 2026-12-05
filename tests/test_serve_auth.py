@@ -1,7 +1,8 @@
 import base64
 import os
-from http.client import HTTPConnection
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.client import HTTPResponse
+from io import BytesIO
+import re
 from pathlib import Path
 import sys
 import tempfile
@@ -12,7 +13,8 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import urlencode
 
-from laddy.web import Control, ServeTrust, respond_class
+from laddy import browser_auth
+from laddy.web import PrivateIngresses, ServeTrust, respond_class
 
 HOST = "fixture-device.example.test:8450"
 DEVICE4 = "100.64.7.23"
@@ -37,40 +39,192 @@ class ServeAuthTests(unittest.TestCase):
         self.password = self.directory/"web-password"
         self.password.write_text(ORIGINAL_PASSWORD+"\n")
         self.password.chmod(0o600)
-        class LiveAuth(SimpleNamespace):
-            auth = Control.auth
-        self.control = LiveAuth(
+        self.control = SimpleNamespace(
             password=self.password, csrf="csrf-fixture", state={"revision":0,"routes":[],"domains":[]},
             rollback=self.directory/"undo", caddy=SimpleNamespace(port=8300), frozen=False,
             lock=threading.RLock(), preview=lambda form:self.calls.append(form),
         )
-        self.server = ThreadingHTTPServer(("127.0.0.1",0),BaseHTTPRequestHandler)
-        port = self.server.server_port
-        self.local_host = "127.0.0.1:"+str(port)
-        self.server.RequestHandlerClass=respond_class(self.control,port,self.trust)
-        self.mock_render=patch("laddy.web.ui.render",return_value="fixture")
-        self.mock_render.start()
-        self.addCleanup(self.mock_render.stop)
-        t=threading.Thread(target=self.server.serve_forever,args=(0.01,),daemon=True)
-        t.start()
-        self.addCleanup(t.join,1)
-        self.addCleanup(self.server.server_close)
-        self.addCleanup(self.server.shutdown)
+        self.port = 8877
+        self.local_host = f"127.0.0.1:{self.port}"
+        self.handler = respond_class(self.control, self.port, self.trust)
+        self.discovery = patch("laddy.web.discovery.discover", return_value={}).start()
+        self.addCleanup(patch.stopall)
 
-    def call(self,headers,method="GET",body=None,source="127.0.0.1"):
-        sock=HTTPConnection("127.0.0.1",self.server.server_port,timeout=3,source_address=(source,0))
-        url="/?page=domains" if method=="GET" else "/preview"
-        try:
-            sock.putrequest(method,url,skip_host=True)
-            for k,v in headers:sock.putheader(k,v)
-            if body is not None:
-                sock.putheader("Content-Type","application/x-www-form-urlencoded")
-                sock.putheader("Content-Length",str(len(body)))
-            sock.endheaders(body)
-            reply=sock.getresponse()
-            reply.read()
-            return reply.status
-        finally:sock.close()
+    def send(self, method, path, headers, body=None, source="127.0.0.1"):
+        """Exercise HTTP parsing and dispatch with memory streams, without a listener."""
+        headers = list(headers)
+        if body is not None:
+            headers.extend([("Content-Type", "application/x-www-form-urlencoded"),
+                            ("Content-Length", str(len(body)))])
+        lines = [f"{method} {path} HTTP/1.0", *(f"{k}: {v}" for k, v in headers), "", ""]
+        request = BytesIO("\r\n".join(lines).encode() + (body or b""))
+        output = BytesIO()
+        connection = SimpleNamespace(makefile=lambda *_: request, sendall=output.write,
+                                     settimeout=lambda _: None)
+        self.handler(connection, (source, 12345), None)
+        output.seek(0)
+        response = HTTPResponse(SimpleNamespace(makefile=lambda *_: output))
+        response.begin()
+        return response.status, response.headers, response.read().decode()
+
+    def call(self, headers, method="GET", body=None, source="127.0.0.1"):
+        path = "/?page=domains" if method == "GET" else "/preview"
+        return self.send(method, path, headers, body, source)[0]
+
+    def begin(self, extra=()):
+        code, h, html = self.send("GET", "/?page=settings", self.forwarded(basic=False) + list(extra))
+        self.assertEqual(code, 200)
+        self.assertNotIn("WWW-Authenticate", h)
+        self.assertEqual(h["Cache-Control"], "no-store")
+        cookie = self.check_cookie(h, browser_auth.FORM_AGE)
+        self.assertNotIn(cookie.split("=")[1], html)
+        self.assertNotIn(ORIGINAL_PASSWORD, html)
+        self.assertNotIn(self.control.csrf, html)
+        self.assertNotIn('action="/language"', html)
+        self.discovery.assert_not_called()
+        return cookie, self.csrf(html)
+
+    def check_cookie(self, headers, age):
+        cookie, *attrs = headers["Set-Cookie"].split("; ")
+        self.assertEqual(set(attrs), {"Path=/", "Secure", "HttpOnly", "SameSite=Strict", f"Max-Age={age}"})
+        self.assertRegex(cookie, r"^__Host-laddy=[a-zA-Z0-9_-]{43}$")
+        return cookie
+
+    def csrf(self, html):
+        return re.search(r'name="csrf" value="([^"]+)"', html)[1]
+
+    def submit(self, path, cookie, fields, origins=(ORIGIN,), extra=()):
+        headers = self.forwarded(basic=False) + [("Cookie", cookie)] + [("Origin", o) for o in origins]
+        return self.send("POST", path, headers + list(extra), urlencode(fields).encode())
+
+    def credentials(self, csrf):
+        return {"csrf": csrf, "username": "laddy", "password": ORIGINAL_PASSWORD}
+
+    def login(self):
+        old, csrf = self.begin()
+        code, h, body = self.submit("/login", old, self.credentials(csrf))
+        self.assertEqual((code, h["Location"], body), (303, "/", ""))
+        session = self.check_cookie(h, browser_auth.SESSION_AGE)
+        self.assertNotEqual(session, old)
+        self.assertEqual(self.submit("/login", old, self.credentials(csrf))[0], 400)
+        return session
+
+    def settings(self, session, extra=()):
+        headers = self.forwarded(basic=False) + [("Cookie", session)] + list(extra)
+        return self.send("GET", "/?page=settings", headers)
+
+    def test_browser_settings_and_logout(self):
+        session = self.login()
+        code, _, html = self.settings(session)
+        self.assertEqual(code, 200)
+        self.assertIn('action="/logout"', html)
+        self.assertNotIn(session.split("=")[1], html)
+        csrf = self.csrf(html)
+        self.assertNotEqual(csrf, self.control.csrf)
+        self.assertEqual(self.submit("/preview", session, {"csrf": csrf, "action": "save_domain"})[0], 200)
+        self.assertEqual(self.calls, [{"action": "save_domain"}])
+        fields = {"csrf": csrf, "lang": "nl"}
+        self.assertEqual(self.submit("/language", session, fields, origins=())[0], 403)
+        self.assertEqual(self.submit("/language", session, dict(fields, csrf=self.control.csrf))[0], 400)
+        code, h, _ = self.submit("/language", session, fields)
+        self.assertEqual((code, h["Location"]), (303, "/?page=settings"))
+        lang = h["Set-Cookie"].partition(";")[0]
+        self.assertIn("Uitloggen", self.settings(session + "; " + lang)[2])
+        for bad in ([("Authorization", "invalid")], [("Authorization", AUTH)] * 2):
+            self.assertEqual(self.settings(session, bad)[0], 401)
+        self.assertEqual(self.settings(session, [("Tailscale-Funnel-Request", "?0")])[0], 403)
+        self.assertEqual(self.submit("/logout", session, {"csrf": csrf}, origins=("null",))[0], 403)
+        self.assertEqual(self.submit("/logout", session, {"csrf": "wrong"})[0], 400)
+        self.assertIn('action="/logout"', self.settings(session)[2])
+        code, h, _ = self.submit("/logout", session, {"csrf": csrf})
+        self.assertEqual((code, h["Location"]), (303, "/"))
+        self.assertIn("Max-Age=0", h["Set-Cookie"])
+        self.assertIn('action="/login"', self.settings(session)[2])
+
+    def test_signin_language_preference_and_expired_form(self):
+        with patch("laddy.browser_auth.time.monotonic", return_value=100):
+            for headers, lang in (([("Accept-Language", "nl-NL,en")], "nl"),
+                                  ([("Cookie", "laddy_lang=en"), ("Accept-Language", "nl")], "en")):
+                _, _, html = self.send("GET", "/", self.forwarded(basic=False) + headers)
+                self.assertIn(f'<html lang="{lang}">', html)
+            cookie, csrf = self.begin()
+        with patch("laddy.browser_auth.time.monotonic", return_value=100 + browser_auth.FORM_AGE):
+            code, h, html = self.submit("/login", cookie, self.credentials(csrf))
+            self.assertEqual(code, 400)
+            self.assertIn("expired", html)
+            fresh = self.check_cookie(h, browser_auth.FORM_AGE)
+            self.assertEqual(self.submit("/login", fresh, self.credentials(self.csrf(html)))[0], 303)
+
+    def test_browser_state_bounds_with_small_fixture_limit(self):
+        with patch.object(browser_auth, "CAPACITY", 2):
+            devices = ["100.64.0.1", "100.64.0.2", "100.64.0.3"]
+            store = browser_auth.BrowserAuth()
+            sessions = []
+            for device in devices:
+                token, form = store.begin(ORIGIN)
+                code, session = store.login(token, form, device, b"fixture", b"fixture", (1,))
+                self.assertEqual(code, 303)
+                sessions.append(session)
+            self.assertIsNone(store.lookup(sessions[0], ORIGIN, (1,)))
+            for device, status in zip(devices, (401, 401, 429)):
+                token, form = store.begin(ORIGIN)
+                self.assertEqual(store.login(token, form, device, b"wrong", b"fixture", (1,))[0], status)
+            for table in (store.forms, store.sessions, store.failures):
+                self.assertEqual(len(table), 2)
+
+    def test_login_requires_both_origin_and_browser_csrf(self):
+        cookie, csrf = self.begin()
+        fields = self.credentials(csrf)
+        for origins in ((), ("null",), (ORIGIN + "/",), (ORIGIN, ORIGIN)):
+            self.assertEqual(self.submit("/login", cookie, fields, origins)[0], 403)
+        self.assertEqual(self.submit("/login", cookie, dict(fields, csrf=self.control.csrf))[0], 400)
+        other, _ = self.begin()
+        self.assertEqual(self.submit("/login", other, fields)[0], 400)
+        self.assertEqual(self.submit("/language", cookie, {"csrf": csrf, "lang": "nl"})[0], 401)
+        self.assertEqual(self.submit("/login", cookie, fields)[0], 303)
+
+    def test_session_origin_expiry_rotation_and_loopback(self):
+        other = "fixture-device.example.test:8451"
+        self.handler = respond_class(self.control, self.port, PrivateIngresses([HOST, other], self.devices))
+        with patch("laddy.browser_auth.time.monotonic", return_value=100):
+            session = self.login()
+            csrf = self.csrf(self.settings(session)[2])
+            code, h, _ = self.submit("/login", session, self.credentials(csrf))
+            self.assertEqual(code, 303)
+            rotated = self.check_cookie(h, browser_auth.SESSION_AGE)
+            self.assertNotEqual(rotated, session)
+            self.assertIn('action="/login"', self.settings(session)[2])
+            other_headers = [(k, other if v == HOST else v) for k, v in self.forwarded(basic=False)]
+            code, _, html = self.send("GET", "/", other_headers + [("Cookie", rotated)])
+            self.assertEqual(code, 200)
+            self.assertIn('action="/login"', html)
+            code, h, _ = self.send("GET", "/", [("Host", self.local_host), ("Cookie", rotated)])
+            self.assertEqual(code, 401)
+            self.assertIn("Basic", h["WWW-Authenticate"])
+        with patch("laddy.browser_auth.time.monotonic", return_value=100 + browser_auth.SESSION_AGE):
+            self.assertIn('action="/login"', self.settings(rotated)[2])
+
+    def test_session_revocation_on_credential_replacement(self):
+        session = self.login()
+        self.assertEqual(self._set_username("fixture-admin").returncode, 0)
+        self.assertEqual(self._set_username("laddy").returncode, 0)
+        self.assertIn('action="/login"', self.settings(session)[2])
+        session = self.login()
+        self.assertEqual(self._reset(self.directory).returncode, 0)
+        self.assertIn('action="/login"', self.settings(session)[2])
+
+    def test_failed_forms_rate_limited_across_fresh_cookies(self):
+        with patch("laddy.browser_auth.time.monotonic", return_value=100):
+            for _ in range(browser_auth.FAIL_LIMIT):
+                cookie, csrf = self.begin()
+                code, _, html = self.submit("/login", cookie, dict(self.credentials(csrf), password="fixture-bad"))
+                self.assertEqual(code, 401)
+                self.assertNotIn("fixture-bad", html)
+            cookie, csrf = self.begin()
+            self.assertEqual(self.submit("/login", cookie, self.credentials(csrf))[0], 429)
+            self.assertEqual(self.call(self.forwarded()), 200)
+        with patch("laddy.browser_auth.time.monotonic", return_value=100 + browser_auth.FAIL_WINDOW):
+            self.assertEqual(self.submit("/login", cookie, self.credentials(csrf))[0], 303)
 
     def forwarded(self,addr=DEVICE4,basic=True):
         return [("Host",HOST),("X-Forwarded-Proto","https"),("X-Forwarded-Host",HOST),
@@ -78,6 +232,21 @@ class ServeAuthTests(unittest.TestCase):
 
     def body(self,csrf="csrf-fixture"):
         return urlencode({"csrf":csrf,"action":"save_domain","domain":"fixture.test"}).encode()
+
+    def test_default_https_authority_serves_bare_browser_host(self):
+        bare = "fixture-device.example.test"
+        trust = ServeTrust(bare + ":443", self.devices)
+        self.handler = respond_class(self.control, self.port, trust)
+        headers = [("Host", bare), ("X-Forwarded-Proto", "https"),
+                   ("X-Forwarded-Host", bare), ("X-Forwarded-For", DEVICE4)]
+        code, h, html = self.send("GET", "/", headers)
+        self.assertEqual(code, 200)
+        cookie = self.check_cookie(h, browser_auth.FORM_AGE)
+        code, _, _ = self.send("POST", "/login", headers + [("Cookie", cookie), ("Origin", "https://" + bare)],
+                               urlencode(self.credentials(self.csrf(html))).encode())
+        self.assertEqual(code, 303)
+        with self.assertRaises(ValueError):
+            PrivateIngresses([bare, bare + ":443"], self.devices)
 
     def test_existing_localhost_with_basic_and_post_origin(self):
         headers=[("Host",self.local_host),("Authorization",AUTH)]
@@ -88,10 +257,10 @@ class ServeAuthTests(unittest.TestCase):
         self.assertEqual(len(self.calls),1)
         self.assertEqual(self.call(headers+[("X-Forwarded-For",DEVICE4)]),403)
 
-    def test_allowlisted_ipv4_and_ipv6_still_need_basic(self):
+    def test_allowlisted_ipv4_and_ipv6_accept_basic_or_show_signin(self):
         self.assertEqual(self.call(self.forwarded()),200)
         self.assertEqual(self.call(self.forwarded(DEVICE6.upper())),200)
-        self.assertEqual(self.call(self.forwarded(basic=False)),401)
+        self.assertEqual(self.call(self.forwarded(basic=False)),200)
         self.assertEqual(self.call(self.forwarded()+[("Authorization",AUTH)]),401)
         self.assertEqual(self.call(self.forwarded(),source="127.0.0.2"),403)
 
@@ -131,19 +300,8 @@ class ServeAuthTests(unittest.TestCase):
 
     def test_language_form_referrer_policy_and_origin_over_private_proxy(self):
         def send(method,path,origins=(),body=None):
-            conn=HTTPConnection("127.0.0.1",self.server.server_port,timeout=3)
-            try:
-                conn.putrequest(method,path,skip_host=True)
-                for k,v in self.forwarded()+[("Origin",v) for v in origins]:
-                    conn.putheader(k,v)
-                if body is not None:
-                    conn.putheader("Content-Type","application/x-www-form-urlencoded")
-                    conn.putheader("Content-Length",str(len(body)))
-                conn.endheaders(body)
-                response=conn.getresponse()
-                response.read()
-                return response.status,dict(response.getheaders())
-            finally:conn.close()
+            headers = self.forwarded() + [("Origin", v) for v in origins]
+            return self.send(method, path, headers, body)[:2]
         status,h=send("GET","/?page=settings")
         self.assertEqual(status,200)
         self.assertEqual(h["Referrer-Policy"],"same-origin")
@@ -169,7 +327,7 @@ class ServeAuthTests(unittest.TestCase):
         self.assertEqual(self.call(self.forwarded(DEVICE6)),403)
 
     def test_unconfigured_proxy_route_fails_closed(self):
-        self.server.RequestHandlerClass=respond_class(self.control,self.server.server_port)
+        self.handler=respond_class(self.control,self.port)
         self.assertEqual(self.call(self.forwarded()),403)
         self.assertEqual(self.call([("Host",self.local_host),("Authorization",AUTH)]),200)
 

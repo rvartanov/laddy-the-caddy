@@ -430,7 +430,25 @@ def navigation(page, t):
             f'<nav class="ds-nav-mobile" aria-label="{esc(t("navigation"))}">{"".join(mobile)}</nav>')
 
 
-def render(state, discovery, csrf, notice="", preview=None, page="overview", *, theme="system", lang="nl"):
+def signin(lang, csrf, code):
+    t = partial(text, lang)
+    error = {400: "signin_expired", 401: "signin_failed", 429: "signin_limited"}.get(code)
+    message = f'<p role="alert">{esc(t(error))}</p>' if error else ""
+    return f"""<!doctype html>
+<html lang="{lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{esc(t("signin_title"))}</title><style>
+:root {{color-scheme:light dark;font:100%/1.5 system-ui,sans-serif}}
+main {{max-width:24rem;margin:8vh auto;padding:0 1rem}}
+form,label {{display:grid;gap:.4rem}} form {{gap:1rem}}
+input,button {{font:inherit;padding:.65rem;min-width:0}} :focus-visible {{outline:3px solid Highlight}}
+</style></head><body><main>{heading(t("signin_title"), t("signin_help"))}{message}
+<form method="post" action="/login">{hidden(csrf=csrf)}
+<label>{esc(t("username"))}<input type="text" name="username" autocomplete="username" enterkeyhint="next" autocapitalize="none" spellcheck="false" required></label>
+<label>{esc(t("password"))}<input type="password" name="password" autocomplete="current-password" enterkeyhint="go" required></label>
+{button(t("signin"))}</form></main></body></html>"""
+
+
+def render(state, discovery, csrf, notice="", preview=None, page="overview", *, theme="system", lang="nl", has_session=False):
     """Build the whole document for GET/preview/apply. I/O and mutations stay in server."""
     state = mapping(state)
     discovery = mapping(discovery)
@@ -451,6 +469,8 @@ def render(state, discovery, csrf, notice="", preview=None, page="overview", *, 
         content = certificates_page(state,t)
     elif page == "settings":
         content = settings_page(csrf,lang,t)
+        if has_session:
+            content += f'<form method="post" action="/logout">{hidden(csrf=csrf)}{button(t("signout"))}</form>'
     else:
         content = overview_page(state,discovery,csrf,t)
     gear_current = ' aria-current="page"' if page == "settings" and preview is None else ''
